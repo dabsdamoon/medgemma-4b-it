@@ -50,7 +50,7 @@ htmlcov/
 Thumbs.db
 
 # Project specific
-raw/
+raw*/
 processed/
 summaries/
 summaries*/

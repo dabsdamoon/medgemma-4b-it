@@ -41,6 +41,14 @@ class ImageGeneratorBackend(Enum):
     CACHED = "cached"
 
 
+class GenerationMode(Enum):
+    """Image generation mode options."""
+
+    CONVERSION = "conversion"  # Direct style transfer, strict preservation of content
+    WITH_REFERENCE = "with_reference"  # Reference-guided generation (DEFAULT)
+    FROM_SCRATCH = "from_scratch"  # Pure text-to-image, no source image
+
+
 @dataclass
 class AlignmentThresholds:
     """Thresholds for alignment evaluation."""
@@ -58,6 +66,7 @@ class PipelineConfig:
     mode: PipelineMode = PipelineMode.REPRODUCIBLE
     extract_only: bool = False  # If True, skip AI analysis (local extraction only)
     analyze_only: bool = False  # If True, run analysis but skip image generation
+    summarize_only: bool = False  # If True, generate medical summary only (no figures/generation)
 
     # Input/Output paths
     input_path: Optional[Path] = None
@@ -72,6 +81,7 @@ class PipelineConfig:
     image_generator: ImageGeneratorBackend = ImageGeneratorBackend.CACHED
     generation_variants: int = 1  # Number of variants per figure (1-4)
     generation_strength: float = 0.75  # How much to transform (0=identical, 1=full change)
+    generation_mode: GenerationMode = GenerationMode.CONVERSION  # Generation mode
     sanitize_prompts: bool = True  # Sanitize prompts to avoid safety filter blocks
 
     # Vertex AI settings (for VERTEX_FLASH and VERTEX_PRO backends)

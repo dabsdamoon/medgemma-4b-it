@@ -14,7 +14,7 @@ from typing import Optional
 from PIL import Image
 from tqdm import tqdm
 
-from .config import PipelineConfig, PipelineMode, OCRBackend, ImageGeneratorBackend
+from .config import PipelineConfig, PipelineMode, OCRBackend, ImageGeneratorBackend, GenerationMode
 from .ingest import PDFExtractor, FigureDetector, DetectedFigure, FigureFilter
 from .ocr import TesseractOCR, EasyOCR, GoogleVisionOCR, OCRBase
 from .understanding import FigureCaptioner, FigureAnalysis
@@ -233,6 +233,10 @@ class DocumentModernizer:
         if self.config.extract_only:
             logger.info("Extract-only mode: saving image")
             self._extract_figure_only(figure, bundler)
+        elif self.config.summarize_only:
+            logger.info("Summarize-only mode: generating medical summary")
+            summary = self._summarize_image(figure.image)
+            self._save_summary(summary, output_dir)
         elif self.config.analyze_only:
             logger.info("Analyze-only mode: running MedGemma analysis")
             analysis = self._analyze_figure_only(figure, bundler)
@@ -308,8 +312,24 @@ class DocumentModernizer:
             )
             figures.append(figure)
 
+        # Summarize-only mode: summarize each image
+        if self.config.summarize_only:
+            summaries = []
+            for figure in tqdm(
+                figures,
+                desc="Summarizing images",
+                disable=not self.config.verbose,
+            ):
+                try:
+                    summary = self._summarize_image(figure.image)
+                    summaries.append(f"[{figure.figure_id}]\n{summary}")
+                except Exception as e:
+                    logger.error(f"Error summarizing {figure.figure_id}: {e}")
+                    metadata.add_error(f"Image {figure.figure_id}: {str(e)}")
+            if summaries:
+                self._save_summary("\n\n".join(summaries), output_dir)
         # Use batch processing for multiple images in analyze-only mode
-        if self.config.analyze_only and len(figures) > 1:
+        elif self.config.analyze_only and len(figures) > 1:
             try:
                 analysis_results = self._analyze_figures_batch(figures, bundler)
             except Exception as e:
@@ -458,6 +478,14 @@ class DocumentModernizer:
         # Save OCR text
         combined_text = "\n\n".join(all_text)
         bundler.save_ocr_text(combined_text)
+
+        # Summarize-only mode: summarize OCR text and return early
+        if self.config.summarize_only:
+            logger.info("Summarize-only mode: generating medical summary from document text")
+            with timed_operation("MedGemma summarization", verbose=self.config.verbose):
+                summary = self.captioner.summarize_text(combined_text)
+            self._save_summary(summary, output_dir)
+            return bundler.finalize()
 
         # Process each figure
         if self.config.extract_only:
@@ -702,6 +730,21 @@ class DocumentModernizer:
         logger.info(f"Batch analysis complete: {len(results)} figures processed")
         return results
 
+    def _summarize_image(self, image: Image) -> str:
+        """Summarize a medical image using MedGemma."""
+        with timed_operation("MedGemma summarization", verbose=self.config.verbose):
+            return self.captioner.summarize_text(
+                text="Summarize the medical content shown in this image.",
+                image=image,
+            )
+
+    def _save_summary(self, summary: str, output_dir: Path):
+        """Save medical summary to a text file."""
+        output_path = output_dir / "summary.txt"
+        with open(output_path, "w", encoding="utf-8") as f:
+            f.write(summary)
+        logger.info(f"Saved medical summary to {output_path}")
+
     def _save_analysis_results(
         self,
         results: list[dict],
@@ -846,11 +889,14 @@ class DocumentModernizer:
                         self.config.generation_variants,
                     )
                 else:
+                    # Pass None for original_image if FROM_SCRATCH mode
+                    orig_img = None if self.config.generation_mode == GenerationMode.FROM_SCRATCH else figure.image
                     result = self.image_generator.generate(
                         brief,
-                        original_image=figure.image,
+                        original_image=orig_img,
                         num_variants=self.config.generation_variants,
                         strength=self.config.generation_strength,
+                        mode=self.config.generation_mode,
                     )
                 # Success
                 return (result, is_sanitized, "" if not is_sanitized else "Pre-sanitized by config")
@@ -888,11 +934,14 @@ class DocumentModernizer:
                         self.config.generation_variants,
                     )
                 else:
+                    # Pass None for original_image if FROM_SCRATCH mode
+                    orig_img = None if self.config.generation_mode == GenerationMode.FROM_SCRATCH else figure.image
                     result = self.image_generator.generate(
                         sanitized_brief,
-                        original_image=figure.image,
+                        original_image=orig_img,
                         num_variants=self.config.generation_variants,
                         strength=self.config.generation_strength,
+                        mode=self.config.generation_mode,
                     )
 
                 # Build sanitization note

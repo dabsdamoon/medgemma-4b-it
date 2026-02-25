@@ -15,6 +15,7 @@ from typing import Optional
 
 from PIL import Image
 
+from ..config import GenerationMode
 from .prompt_adapter import ImageBrief
 
 logger = logging.getLogger(__name__)
@@ -152,65 +153,72 @@ class VertexImageGenerator:
         width: int = 512,
         height: int = 512,
         strength: float = 0.75,
+        mode: GenerationMode = GenerationMode.CONVERSION,
     ) -> list[GeneratedImage]:
         """
-        Generate images using img2img conversion.
+        Generate images using the specified generation mode.
 
         Args:
             brief: Image generation brief with prompt and constraints
-            original_image: Source image to convert/modernize (required for img2img)
+            original_image: Source image to convert/modernize (required for conversion/with_reference)
             num_variants: Number of variants to generate (1-4)
             seed: Random seed (not directly supported, included for API consistency)
             width: Target image width
             height: Target image height
             strength: Transformation strength (used in prompt guidance)
+            mode: Generation mode (conversion, with_reference, or from_scratch)
 
         Returns:
             List of GeneratedImage objects
         """
         self._initialize()
 
+        num_variants = min(max(1, num_variants), 4)
+
+        # Handle FROM_SCRATCH mode (text-to-image, no source image needed)
+        if mode == GenerationMode.FROM_SCRATCH:
+            logger.info(f"FROM_SCRATCH mode: generating from text description only")
+            full_prompt = self._build_from_scratch_prompt(brief)
+
+            try:
+                response = self._client.models.generate_content(
+                    model=self.model.value,
+                    contents=full_prompt,
+                    config=GenerateContentConfig(
+                        response_modalities=[Modality.IMAGE, Modality.TEXT],
+                    ),
+                )
+            except Exception as e:
+                error_msg = str(e).lower()
+                if any(term in error_msg for term in ["safety", "blocked", "filter", "policy"]):
+                    logger.warning(f"Safety filter blocked prompt: {e}")
+                    raise SafetyFilterError(
+                        f"Prompt blocked by safety filter: {e}",
+                        original_prompt=brief.prompt,
+                    )
+                raise
+
+            return self._parse_response(response, brief, seed or 0, num_variants)
+
+        # For CONVERSION and WITH_REFERENCE modes, original_image is required
         if original_image is None:
             raise ValueError(
-                "original_image is required for img2img conversion. "
-                "The goal is to modernize existing figures, not create new ones."
+                f"original_image is required for {mode.value} mode. "
+                "Use FROM_SCRATCH mode for text-only generation."
             )
-
-        num_variants = min(max(1, num_variants), 4)
 
         # Resize original image to target dimensions
         resized_original = original_image.resize(
             (width, height), Image.Resampling.LANCZOS
         )
 
-        # Build the prompt for img2img
-        # Include strength guidance in prompt
-        strength_guidance = self._get_strength_guidance(strength)
+        # Build the prompt based on mode
+        if mode == GenerationMode.CONVERSION:
+            full_prompt = self._build_conversion_prompt(brief, strength)
+        else:  # WITH_REFERENCE
+            full_prompt = self._build_with_reference_prompt(brief, strength)
 
-        full_prompt = f"""CONTEXT: This is for MEDICAL EDUCATION purposes. The image is from a medical textbook
-and will be used for training healthcare professionals.
-
-TASK: Translate/convert this medical figure into a modern, high-quality version for medical education.
-This is IMAGE-TO-IMAGE TRANSLATION - preserve the EXACT content, just modernize the style.
-
-{strength_guidance}
-
-Style requirements:
-{brief.prompt}
-
-CRITICAL constraints:
-- DO NOT add any new elements that are not in the original image
-- DO NOT remove any elements from the original image
-- Preserve all anatomical accuracy from the original EXACTLY
-- Maintain the same layout, structure, and composition
-- Keep all labels and annotations in the same positions and readable
-- Only modernize the visual style (colors, line quality, clarity)
-- This is translation, not creation - output must match input content 1:1
-
-Avoid:
-{brief.negative_prompt}"""
-
-        logger.info(f"Generating {num_variants} variant(s) with model {self.model.value}")
+        logger.info(f"Generating {num_variants} variant(s) with model {self.model.value} in {mode.value} mode")
 
         # Prepare the content with image
         image_bytes = image_to_bytes(resized_original)
@@ -241,6 +249,89 @@ Avoid:
 
         # Parse response into GeneratedImage objects
         return self._parse_response(response, brief, seed or 0, num_variants)
+
+    def _build_conversion_prompt(self, brief: ImageBrief, strength: float) -> str:
+        """Build prompt for CONVERSION mode (strict img2img translation)."""
+        strength_guidance = self._get_strength_guidance(strength)
+
+        return f"""CONTEXT: This is for MEDICAL EDUCATION purposes. The image is from a medical textbook
+and will be used for training healthcare professionals.
+
+TASK: Translate/convert this medical figure into a modern, high-quality version for medical education.
+This is IMAGE-TO-IMAGE TRANSLATION - preserve the EXACT content, just modernize the style.
+
+{strength_guidance}
+
+Style requirements:
+{brief.prompt}
+
+CRITICAL constraints:
+- DO NOT add any new elements that are not in the original image
+- DO NOT remove any elements from the original image
+- Preserve all anatomical accuracy from the original EXACTLY
+- Maintain the same layout, structure, and composition
+- Keep all labels and annotations in the same positions and readable
+- Only modernize the visual style (colors, line quality, clarity)
+- This is translation, not creation - output must match input content 1:1
+
+Avoid:
+{brief.negative_prompt}"""
+
+    def _build_with_reference_prompt(self, brief: ImageBrief, strength: float) -> str:
+        """Build prompt for WITH_REFERENCE mode (reference-guided generation with creative freedom)."""
+        # Map strength to adherence level
+        if strength < 0.4:
+            adherence = "closely"
+            adherence_desc = "Follow the reference image closely, maintaining similar composition and key elements."
+        elif strength < 0.7:
+            adherence = "moderately"
+            adherence_desc = "Use the reference as a guide, but feel free to improve composition and add modern touches."
+        else:
+            adherence = "loosely"
+            adherence_desc = "Take inspiration from the reference, but create a fresh, modern interpretation."
+
+        return f"""CONTEXT: This is for MEDICAL EDUCATION purposes. Creating a modern medical illustration
+for training healthcare professionals.
+
+TASK: Generate a new medical illustration inspired by the reference image provided.
+Use the reference for composition and layout guidance, but create a fresh, modern version.
+
+REFERENCE ADHERENCE: {adherence.upper()}
+{adherence_desc}
+
+Content to illustrate:
+{brief.prompt}
+
+Guidelines:
+- Take composition and layout cues from the reference image
+- Create a clean, professional medical illustration style
+- Ensure anatomical accuracy for the medical content described
+- Use modern, clear visual design suitable for textbooks
+- Labels and annotations should be clear and readable
+
+Avoid:
+{brief.negative_prompt}"""
+
+    def _build_from_scratch_prompt(self, brief: ImageBrief) -> str:
+        """Build prompt for FROM_SCRATCH mode (pure text-to-image)."""
+        return f"""CONTEXT: This is for MEDICAL EDUCATION purposes. Creating a medical illustration
+for training healthcare professionals.
+
+TASK: Generate a completely new medical illustration from the description below.
+No reference image is provided - create based purely on the text description.
+
+Content to illustrate:
+{brief.prompt}
+
+Style requirements:
+- Clean, professional medical diagram suitable for educational textbooks
+- Anatomically accurate representation
+- Clear labels and annotations where appropriate
+- Modern, high-quality illustration style
+- Educational and informative visual design
+
+Avoid:
+{brief.negative_prompt}"""
 
     def _get_strength_guidance(self, strength: float) -> str:
         """Convert strength parameter to prompt guidance."""

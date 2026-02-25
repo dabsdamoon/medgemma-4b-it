@@ -73,6 +73,9 @@ Examples:
   # Run MedGemma analysis on PDF, save results as JSON
   python run_pipeline.py --input document.pdf --analyze-only
 
+  # Generate medical summary only (no figures or image generation)
+  python run_pipeline.py --input document.pdf --summarize-only
+
   # Full pipeline with MedGemma + image generation
   python run_pipeline.py --input document.pdf --mode reproducible
 
@@ -126,6 +129,11 @@ Examples:
         help="Run MedGemma analysis but skip image generation. Saves analysis_results.json",
     )
     parser.add_argument(
+        "--summarize-only",
+        action="store_true",
+        help="Generate medical summary only (no figure analysis or image generation). Saves summary.txt",
+    )
+    parser.add_argument(
         "--no-filter",
         action="store_true",
         help="Disable local figure filtering (process all detected figures)",
@@ -168,6 +176,12 @@ Examples:
         default="vertex_flash",
         help="Image generator backend: vertex_flash (Nano Banana, default), vertex_pro (Nano Banana Pro), cached",
     )
+    parser.add_argument(
+        "--generation-mode",
+        choices=["conversion", "with_reference", "from_scratch"],
+        default="conversion",
+        help="Generation mode: conversion (strict style transfer, default), with_reference, from_scratch (text-only)",
+    )
 
     # Evaluation thresholds
     parser.add_argument(
@@ -209,6 +223,7 @@ Examples:
             OCRBackend,
             AlignmentThresholds,
             ImageGeneratorBackend,
+            GenerationMode,
         )
         from pipeline.orchestrator import DocumentModernizer
     except ImportError as e:
@@ -230,6 +245,7 @@ Examples:
         config.save_intermediates = args.save_intermediates
         config.extract_only = args.extract_only
         config.analyze_only = args.analyze_only
+        config.summarize_only = args.summarize_only
         config.filter_figures = not args.no_filter
         config.generation_variants = args.variants
         config.ocr_language = args.ocr_language
@@ -247,6 +263,9 @@ Examples:
 
         # Set image generator backend
         config.image_generator = ImageGeneratorBackend(args.generator)
+
+        # Set generation mode
+        config.generation_mode = GenerationMode(args.generation_mode)
 
     except Exception as e:
         logger.error(f"Configuration error: {e}")
@@ -303,6 +322,10 @@ Examples:
         if bundle.ocr_text_path:
             print(f"  - {bundle.ocr_text_path}")
         print(f"  - {bundle.metadata_path}")
+        if args.summarize_only:
+            summary_path = bundle.output_dir / "summary.txt"
+            if summary_path.exists():
+                print(f"  - {summary_path}")
         if args.analyze_only:
             analysis_path = bundle.output_dir / "analysis_results.json"
             if analysis_path.exists():
