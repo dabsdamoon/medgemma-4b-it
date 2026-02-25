@@ -122,6 +122,47 @@ class FigureCaptioner:
             if os.path.exists(image_path):
                 os.remove(image_path)
 
+    def summarize_text(
+        self,
+        text: str,
+        image: Optional[Image.Image] = None,
+    ) -> str:
+        """
+        Generate a medical summary from document text using MedGemma.
+
+        Args:
+            text: OCR-extracted text or document content to summarize
+            image: Optional image to provide visual context
+
+        Returns:
+            Generated medical summary string
+        """
+        self._ensure_client()
+
+        image_path = None
+        try:
+            if image is not None:
+                image_path = self._save_image_temp(image)
+
+            if self.use_async:
+                result = self._client.process_async(
+                    text=text,
+                    image_path=image_path,
+                    max_tokens=self.max_tokens,
+                    mode="summarize",
+                )
+            else:
+                result = self._client.process_sync(
+                    text=text,
+                    image_path=image_path,
+                    max_tokens=self.max_tokens,
+                    mode="summarize",
+                )
+            return result
+        finally:
+            if image_path and os.path.exists(image_path):
+                os.remove(image_path)
+
     def generate_caption(
         self,
         image: Image.Image,
