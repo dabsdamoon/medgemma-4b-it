@@ -1,0 +1,25 @@
+source_id: williams
+name: "Williams Obstetrics 26th Edition"
+
+chunking:
+  section_markers:
+    # Level 1: ALL-CAPS major sections (e.g. "CAUSES OF PRETERM BIRTH")
+    - level: 1
+      name: major_section
+      pattern: "^[A-Z][A-Z][A-Z ,.:\\-]{5,}$"
+      split: true
+
+    # Level 2: Square-bullet subsections (e.g. "■Timing")
+    - level: 2
+      name: subsection
+      pattern: "^■"
+      split: false
+
+  structural_markers:
+    page_break: "^<!-- Page \\d+ -->"
+    frontmatter: "^---"
+
+  constraints:
+    max_chars: 30000
+    min_chars: 500
+    overflow_strategy: split_on_next_level

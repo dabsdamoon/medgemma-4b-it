@@ -47,6 +47,10 @@ medgemma-4b-it/
 ├── client.py                # RunPod API client for MedGemma
 ├── handler.py               # RunPod serverless handler (Docker)
 ├── run_pipeline.py          # CLI entry point
+├── scripts/
+│   └── summarize_docs.py    # Batch summarization with map-reduce
+├── source_configs/           # Per-source chunking rules (YAML)
+│   └── williams.yaml
 └── Dockerfile               # MedGemma deployment to RunPod
 ```
 
@@ -66,6 +70,101 @@ medgemma-4b-it/
 - Automatically sanitizes prompts to avoid Vertex AI safety filter blocks
 - Replaces sensitive medical terms with clinical alternatives
 - Preserves educational context while enabling generation
+
+## Map-Reduce Summarization
+
+Large markdown documents (e.g., textbook chapters extracted from PDFs) often exceed MedGemma's ~8K token context window (~30K characters). The map-reduce summarization pipeline handles this by chunking documents into sections, summarizing each independently, and combining the results.
+
+### How It Works
+
+```
+Input .md ──▶ Prep ──▶ Chunk ──▶ Filter ──▶ Map ──▶ Reduce ──▶ Output .md
+```
+
+1. **Prep** — Strip YAML frontmatter and table-of-contents blocks
+2. **Chunk** — Split on source-specific structural markers (e.g., ALL-CAPS headings for Williams). Oversized chunks cascade through: subsections → page breaks → paragraph-boundary hard split
+3. **Filter** — Drop REFERENCES/BIBLIOGRAPHY sections (citations only, no summarizable content)
+4. **Map** — Summarize each chunk via MedGemma (2048 tokens per chunk)
+5. **Reduce** — Combine all chunk summaries into one coherent summary (4096 tokens)
+
+### Source Configs
+
+Different document sources have different structural markers. Each source declares its patterns in a YAML config file under `source_configs/`:
+
+```yaml
+# source_configs/williams.yaml
+source_id: williams
+name: "Williams Obstetrics 26th Edition"
+
+chunking:
+  section_markers:
+    - level: 1
+      name: major_section
+      pattern: "^[A-Z][A-Z][A-Z ,.:\\-]{5,}$"   # ALL-CAPS headings
+      split: true                                  # map-reduce break point
+    - level: 2
+      name: subsection
+      pattern: "^■"                                # square-bullet subsections
+      split: false                                 # stays grouped with parent
+
+  structural_markers:
+    page_break: "^<!-- Page \\d+ -->"
+    frontmatter: "^---"
+
+  constraints:
+    max_chars: 30000
+    min_chars: 500
+    overflow_strategy: split_on_next_level
+```
+
+Adding a new source requires only writing a YAML file — no Python changes needed.
+
+### Automatic Fallback
+
+When no `--source` is specified, the script automatically selects a strategy based on document size:
+
+| Document size | Strategy |
+|---|---|
+| ≤ 30K chars | Single-pass summarization (fits in context) |
+| > 30K chars | Generic map-reduce (splits on `##` headings → ALL-CAPS → page breaks → paragraphs) |
+
+### Usage
+
+```bash
+# Map-reduce with source-specific chunking (best quality)
+python scripts/summarize_docs.py \
+  --input_dir /path/to/markdown/files \
+  --output_dir summaries \
+  --source williams \
+  -v
+
+# Auto mode — single-pass for small docs, generic map-reduce for large ones
+python scripts/summarize_docs.py \
+  --input_dir /path/to/markdown/files \
+  --output_dir summaries
+
+# Process a subset with custom token limits
+python scripts/summarize_docs.py \
+  --input_dir /path/to/markdown/files \
+  --output_dir summaries \
+  --source williams \
+  --prefix 009_ \
+  --max_tokens 2048 \
+  --reduce_max_tokens 4096 \
+  --limit 5 -v
+```
+
+### CLI Options for Summarization
+
+| Option | Default | Description |
+|---|---|---|
+| `--source` | (none) | Source config ID (e.g., `williams`). Omit for auto mode |
+| `--max_tokens` | 2048 | Max tokens per map-phase chunk summary |
+| `--reduce_max_tokens` | 4096 | Max tokens for the final reduce-phase summary |
+| `--prefix` | (none) | Only process files matching this prefix |
+| `--limit` | (none) | Max number of files to process |
+| `--config_dir` | `source_configs/` | Directory containing YAML source configs |
+| `-v` | off | Print chunking details (chunk count, skipped sections) |
 
 ## Installation
 
