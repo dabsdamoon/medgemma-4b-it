@@ -90,3 +90,4 @@ demo/cached_examples/
 
 # Guidelines (local docs)
 guidelines/
+.claude/
